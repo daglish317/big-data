@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<configuration>
+  <!-- Qui orchestre -->
+  <property><name>yarn.resourcemanager.hostname</name><value>resourcemanager</value></property>
+  <property><name>yarn.resourcemanager.bind-host</name><value>0.0.0.0</value></property>
+  <property><name>yarn.nodemanager.bind-host</name><value>0.0.0.0</value></property>
+  <property><name>yarn.nodemanager.aux-services</name><value>mapreduce_shuffle</value></property>
+  <property>
+    <name>yarn.nodemanager.aux-services.mapreduce_shuffle.class</name>
+    <value>org.apache.hadoop.mapred.ShuffleHandler</value>
+  </property>
+
+  <!-- Ressources : calibre pour machines 8 Go -->
+  <property><name>yarn.nodemanager.resource.memory-mb</name><value>1536</value></property>
+  <property><name>yarn.nodemanager.resource.cpu-vcores</name><value>2</value></property>
+  <property><name>yarn.scheduler.minimum-allocation-mb</name><value>256</value></property>
+  <property><name>yarn.scheduler.maximum-allocation-mb</name><value>1536</value></property>
+  <property><name>yarn.scheduler.maximum-allocation-vcores</name><value>2</value></property>
+  <property><name>yarn.nodemanager.vmem-check-enabled</name><value>false</value></property>
+
+  <!-- Tolerance aux pannes (demo) : NodeManager mort detecte en 30 s
+       au lieu de 10 min ; ses taches sont relancees ailleurs.
+       L'ApplicationMaster a droit a 2 tentatives. -->
+  <property>
+    <name>yarn.resourcemanager.nm.liveness-monitor.expiry-interval-ms</name>
+    <value>30000</value>
+  </property>
+  <property><name>yarn.resourcemanager.am.max-attempts</name><value>2</value></property>
+
+  <!-- Logs : source des mesures du rapport -->
+  <property><name>yarn.log-aggregation-enable</name><value>true</value></property>
+  <property><name>yarn.nodemanager.remote-app-log-dir</name><value>/tmp/logs</value></property>
+  <property><name>yarn.log.server.url</name><value>http://historyserver:19888/jobhistory/logs</value></property>
+
+  <!-- HBASE_HOME et HBASE_CONF_DIR : pour les reducers qui ecrivent dans HBase -->
+  <property>
+    <name>yarn.nodemanager.env-whitelist</name>
+    <value>JAVA_HOME,HADOOP_COMMON_HOME,HADOOP_HDFS_HOME,HADOOP_YARN_HOME,HADOOP_MAPRED_HOME,HADOOP_CONF_DIR,HBASE_HOME,HBASE_CONF_DIR,CLASSPATH_PREPEND_DISTCACHE,PATH,LANG,TZ</value>
+  </property>
+
+  <property>
+    <name>yarn.application.classpath</name>
+    <value>/opt/hadoop/etc/hadoop:/opt/hadoop/share/hadoop/common/*:/opt/hadoop/share/hadoop/common/lib/*:/opt/hadoop/share/hadoop/hdfs/*:/opt/hadoop/share/hadoop/hdfs/lib/*:/opt/hadoop/share/hadoop/yarn/*:/opt/hadoop/share/hadoop/yarn/lib/*:/opt/hadoop/share/hadoop/mapreduce/*:/opt/hadoop/share/hadoop/mapreduce/lib/*</value>
+  </property>
+</configuration>

@@ -1,0 +1,6 @@
+.git/
+data/
+target/
+logs/
+*.log
+*.tar.gz

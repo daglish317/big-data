@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<configuration>
+  <!-- Identité du cluster : lue par TOUS les composants -->
+  <property><name>fs.defaultFS</name><value>hdfs://namenode:8020</value></property>
+  <property><name>hadoop.tmp.dir</name><value>/hadoop/tmp</value></property>
+
+  <!-- Buffer I/O 128 Ko au lieu de 4 Ko : moins d'appels système sur les gros fichiers -->
+  <property><name>io.file.buffer.size</name><value>131072</value></property>
+</configuration>

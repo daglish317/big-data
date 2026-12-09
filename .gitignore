@@ -1,0 +1,12 @@
+*.tar.gz
+*.zip
+data/
+*.json.gz
+target/
+*.class
+*.jar
+*.log
+logs/
+.idea/
+.vscode/
+*.iml

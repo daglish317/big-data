@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<configuration>
+  <!-- Execution distribuee, pas en local -->
+  <property><name>mapreduce.framework.name</name><value>yarn</value></property>
+  <property><name>mapreduce.jobhistory.address</name><value>historyserver:10020</value></property>
+  <property><name>mapreduce.jobhistory.webapp.address</name><value>historyserver:19888</value></property>
+  <property><name>mapreduce.jobhistory.intermediate-done-dir</name><value>/mr-history/tmp</value></property>
+  <property><name>mapreduce.jobhistory.done-dir</name><value>/mr-history/done</value></property>
+
+  <!-- Memoire : 512 Mo alloues, 410 Mo de tas.
+       On laisse 20 % hors tas (metaspace, piles, buffers natifs),
+       sinon YARN tue le conteneur pour depassement. -->
+  <property><name>mapreduce.map.memory.mb</name><value>512</value></property>
+  <property><name>mapreduce.reduce.memory.mb</name><value>512</value></property>
+  <property><name>mapreduce.map.java.opts</name><value>-Xmx410m</value></property>
+  <property><name>mapreduce.reduce.java.opts</name><value>-Xmx410m</value></property>
+  <property><name>yarn.app.mapreduce.am.resource.mb</name><value>512</value></property>
+  <property><name>yarn.app.mapreduce.am.command-opts</name><value>-Xmx410m</value></property>
+  <property><name>mapreduce.task.io.sort.mb</name><value>64</value></property>
+
+  <!-- Tolerance aux pannes : une tache dont le noeud meurt est rejouee -->
+  <property><name>mapreduce.map.maxattempts</name><value>4</value></property>
+  <property><name>mapreduce.reduce.maxattempts</name><value>4</value></property>
+
+  <!-- Optimisations petit cluster : pas d'execution speculative,
+       fichiers de soumission repliques 2 fois (defaut 10 > nb DataNodes) -->
+  <property><name>mapreduce.map.speculative</name><value>false</value></property>
+  <property><name>mapreduce.reduce.speculative</name><value>false</value></property>
+  <property><name>mapreduce.client.submit.file.replication</name><value>2</value></property>
+
+  <property>
+    <name>mapreduce.application.classpath</name>
+    <value>/opt/hadoop/share/hadoop/mapreduce/*:/opt/hadoop/share/hadoop/mapreduce/lib/*:/opt/hadoop/share/hadoop/common/*:/opt/hadoop/share/hadoop/common/lib/*:/opt/hadoop/share/hadoop/hdfs/*:/opt/hadoop/share/hadoop/hdfs/lib/*:/opt/hadoop/share/hadoop/yarn/*:/opt/hadoop/share/hadoop/yarn/lib/*</value>
+  </property>
+</configuration>

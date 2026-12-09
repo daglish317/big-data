@@ -1,0 +1,241 @@
+# ============================================================================
+# GitPulse — Cluster Hadoop 3.4.3 / HBase 2.6.7
+#
+#   Mode DEV   (machines 8 Go) : docker compose up -d
+#              -> 9 conteneurs, 1 DataNode / 1 NodeManager / 1 RegionServer
+#
+#   Mode DEMO  (machine >= 12 Go) : docker compose --profile demo up -d
+#              -> 12 conteneurs, 2 de chaque = exigence "au moins 2 noeuds"
+#
+#   Les configs sont DANS l'image (COPY du Dockerfile) : aucun mount de config,
+#   donc aucun risque d'effacer hadoop-env.sh / capacity-scheduler.xml.
+# ============================================================================
+name: gitpulse
+
+x-base: &base
+  image: gitpulse/hadoop-hbase:3.4.3-2.6.7
+  build:
+    context: .
+    dockerfile: Dockerfile
+  user: root
+  restart: unless-stopped
+
+x-hc: &hc
+  interval: 15s
+  timeout: 5s
+  retries: 30
+  start_period: 40s
+
+services:
+  # ==========================================================================
+  # HDFS — stockage distribué et répliqué
+  # ==========================================================================
+  namenode:
+    <<: *base
+    container_name: namenode
+    hostname: namenode
+    environment:
+      HADOOP_HEAPSIZE_MAX: "256"
+      HDFS_NAMENODE_OPTS: "-Xmx256m"
+    ports: ["9870:9870"]
+    volumes: ["namenode:/hadoop/dfs/name"]
+    command: >
+      bash -c "
+      if [ ! -f /hadoop/dfs/name/current/VERSION ]; then
+        echo 'Formatage du NameNode...';
+        hdfs namenode -format -force -nonInteractive;
+      fi;
+      exec hdfs namenode
+      "
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fs", "http://localhost:9870/"]
+
+  datanode:
+    <<: *base
+    container_name: datanode
+    hostname: datanode
+    environment:
+      HADOOP_HEAPSIZE_MAX: "256"
+      HDFS_DATANODE_OPTS: "-Xmx256m"
+    ports: ["9864:9864"]
+    volumes: ["datanode1:/hadoop/dfs/data"]
+    command: hdfs datanode
+    depends_on:
+      namenode: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fs", "http://localhost:9864/"]
+
+  datanode2:
+    <<: *base
+    profiles: ["demo"]
+    container_name: datanode2
+    hostname: datanode2
+    environment:
+      HADOOP_HEAPSIZE_MAX: "256"
+      HDFS_DATANODE_OPTS: "-Xmx256m"
+    ports: ["9865:9864"]
+    volumes: ["datanode2:/hadoop/dfs/data"]
+    command: hdfs datanode
+    depends_on:
+      namenode: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fs", "http://localhost:9864/"]
+
+  # ==========================================================================
+  # YARN — distribution des traitements MapReduce
+  # ==========================================================================
+  resourcemanager:
+    <<: *base
+    container_name: resourcemanager
+    hostname: resourcemanager
+    environment:
+      HADOOP_HEAPSIZE_MAX: "256"
+      YARN_RESOURCEMANAGER_OPTS: "-Xmx256m"
+    ports: ["8088:8088"]
+    command: yarn resourcemanager
+    depends_on:
+      namenode: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fs", "http://localhost:8088/ws/v1/cluster/info"]
+
+  nodemanager:
+    <<: *base
+    container_name: nodemanager
+    hostname: nodemanager
+    environment:
+      HADOOP_HEAPSIZE_MAX: "256"
+      YARN_NODEMANAGER_OPTS: "-Xmx256m"
+    ports: ["8042:8042"]
+    command: yarn nodemanager
+    depends_on:
+      resourcemanager: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fs", "http://localhost:8042/ws/v1/node/info"]
+
+  nodemanager2:
+    <<: *base
+    profiles: ["demo"]
+    container_name: nodemanager2
+    hostname: nodemanager2
+    environment:
+      HADOOP_HEAPSIZE_MAX: "256"
+      YARN_NODEMANAGER_OPTS: "-Xmx256m"
+    ports: ["8043:8042"]
+    command: yarn nodemanager
+    depends_on:
+      resourcemanager: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fs", "http://localhost:8042/ws/v1/node/info"]
+
+  # Archive les compteurs et durées des jobs -> source des mesures du rapport
+  historyserver:
+    <<: *base
+    container_name: historyserver
+    hostname: historyserver
+    environment:
+      HADOOP_HEAPSIZE_MAX: "256"
+      HADOOP_JOB_HISTORYSERVER_OPTS: "-Xmx256m"
+    ports: ["19888:19888"]
+    command: mapred historyserver
+    depends_on:
+      namenode: { condition: service_healthy }
+
+  # ==========================================================================
+  # ZooKeeper — annuaire de HBase (localisation des régions)
+  # ==========================================================================
+  zookeeper:
+    image: zookeeper:3.8.8-jre-17
+    container_name: zookeeper
+    hostname: zookeeper
+    restart: unless-stopped
+    environment:
+      JVMFLAGS: "-Xmx128m"
+      # tickTime 2000 ms -> session max 40 s : autorise notre timeout de 30 s
+      ZOO_TICK_TIME: "2000"
+      ZOO_4LW_COMMANDS_WHITELIST: "srvr,ruok,stat,mntr"
+    volumes: ["zk-data:/data", "zk-datalog:/datalog"]
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "zkServer.sh", "status"]
+
+  # ==========================================================================
+  # HBase — base NoSQL orientée colonnes, HFiles stockés sur HDFS
+  # ==========================================================================
+  hbase-master:
+    <<: *base
+    container_name: hbase-master
+    hostname: hbase-master
+    environment:
+      HBASE_HEAPSIZE: "320"
+    ports: ["16010:16010"]
+    command: ["hbase", "master", "start"]
+    depends_on:
+      namenode: { condition: service_healthy }
+      zookeeper: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fs", "http://localhost:16010/master-status"]
+
+  hbase-regionserver:
+    <<: *base
+    container_name: hbase-regionserver
+    hostname: hbase-regionserver
+    environment:
+      HBASE_HEAPSIZE: "512"
+    ports: ["16030:16030"]
+    command: ["hbase", "regionserver", "start"]
+    depends_on:
+      hbase-master: { condition: service_healthy }
+      datanode: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fs", "http://localhost:16030/rs-status"]
+
+  hbase-regionserver2:
+    <<: *base
+    profiles: ["demo"]
+    container_name: hbase-regionserver2
+    hostname: hbase-regionserver2
+    environment:
+      HBASE_HEAPSIZE: "512"
+    ports: ["16031:16030"]
+    command: ["hbase", "regionserver", "start"]
+    depends_on:
+      hbase-master: { condition: service_healthy }
+      datanode2: { condition: service_healthy }
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fs", "http://localhost:16030/rs-status"]
+
+  # ==========================================================================
+  # Poste de travail : hdfs, hbase shell, soumission des jobs MapReduce
+  # /workspace = racine du dépôt Git (ton code est visible dans le conteneur)
+  # ==========================================================================
+  client:
+    <<: *base
+    container_name: client
+    hostname: client
+    working_dir: /workspace
+    environment:
+      HADOOP_HEAPSIZE_MAX: "256"
+      HBASE_HEAPSIZE: "256"
+    volumes: ["./:/workspace"]
+    command: sleep infinity
+    depends_on:
+      datanode: { condition: service_healthy }
+      nodemanager: { condition: service_healthy }
+      hbase-master: { condition: service_healthy }
+
+# Volumes nommés = persistance. `down` les garde, `down -v` les EFFACE.
+volumes:
+  namenode:
+  datanode1:
+  datanode2:
+  zk-data:
+  zk-datalog:
