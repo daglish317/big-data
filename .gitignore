@@ -17,3 +17,5 @@ logs/
 .idea/
 .vscode/
 *.iml
+build/
+*.jar
