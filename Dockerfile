@@ -1,9 +1,19 @@
-# syntax=docker/dockerfile:1
-FROM eclipse-temurin:17-jdk
+# ============================================================================
+# GitPulse - image unique Hadoop 3.4.3 + HBase 2.6.7 (partagee par les services)
+#
+# - AUCUNE archive dans Git : les binaires sont telecharges pendant le build.
+# - Telechargement robuste (reprise, 3 miroirs Apache, cache BuildKit) : un build
+#   interrompu REPREND la ou il s'est arrete au lieu de tout recommencer.
+# - Option hors-ligne : deposer les archives dans vendor/ (voir README).
+# - Pas de ligne "# syntax=" (evite un appel reseau a Docker Hub), pas d'apt-get.
+# ============================================================================
+FROM eclipse-temurin:17-jdk@sha256:91011320978c10ec51d2cde1eb6f616db6d2a739a0e521096c343dd3fed9abe6
 
-# --- Versions figées : les 6 membres auront exactement les mêmes binaires ---
-ENV HADOOP_VERSION=3.4.3 \
-    HBASE_VERSION=2.6.7 \
+ARG HADOOP_VERSION=3.4.3
+ARG HBASE_VERSION=2.6.7
+
+ENV HADOOP_VERSION=${HADOOP_VERSION} \
+    HBASE_VERSION=${HBASE_VERSION} \
     JAVA_HOME=/opt/java/openjdk \
     HADOOP_HOME=/opt/hadoop \
     HBASE_HOME=/opt/hbase \
@@ -15,44 +25,39 @@ ENV HADOOP_COMMON_HOME=$HADOOP_HOME \
     HADOOP_MAPRED_HOME=$HADOOP_HOME
 ENV PATH=$HADOOP_HOME/bin:$HADOOP_HOME/sbin:$HBASE_HOME/bin:$PATH
 
-# --- curl : téléchargement + healthchecks | wget : ingestion | jq : analyse JSON ---
-RUN apt-get update \
- && apt-get install -y --no-install-recommends curl wget jq ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+COPY docker/fetch-and-extract.sh /usr/local/bin/fetch-and-extract.sh
+# vendor/ : archives optionnelles (hors-ligne). Contient au moins .gitkeep,
+# donc le COPY ne echoue jamais.
+COPY vendor/ /vendor/
 
-# --- Hadoop ---
-RUN --mount=type=cache,target=/downloads \
-    set -eu; \
-    URL="https://archive.apache.org/dist/hadoop/common/hadoop-${HADOOP_VERSION}/hadoop-${HADOOP_VERSION}.tar.gz"; \
-    echo ">>> Telechargement Hadoop ${HADOOP_VERSION}"; \
-    curl -fL --retry 5 --retry-delay 5 --retry-all-errors -C - -o /downloads/hadoop.tar.gz "$URL"; \
-    EXP=$(curl -fsL --retry 3 "$URL.sha512" | grep -oE '[0-9a-fA-F]{128}' | head -n1 || true); \
-    if [ -n "$EXP" ]; then \
-      [ "$EXP" = "$(sha512sum /downloads/hadoop.tar.gz | cut -d' ' -f1)" ] \
-        || { echo "ERREUR: integrite Hadoop invalide"; exit 1; }; \
-      echo ">>> SHA-512 verifie"; \
-    fi; \
-    mkdir -p "$HADOOP_HOME" /hadoop/dfs/name /hadoop/dfs/data /hadoop/tmp; \
-    tar -xzf /downloads/hadoop.tar.gz -C "$HADOOP_HOME" --strip-components=1
+RUN sed -i 's/\r$//' /usr/local/bin/fetch-and-extract.sh \
+ && chmod +x /usr/local/bin/fetch-and-extract.sh \
+ && mkdir -p /hadoop/dfs/name /hadoop/dfs/data /hadoop/tmp
 
-# --- HBase (serveur + client, pour les jobs MapReduce -> HBase) ---
-RUN --mount=type=cache,target=/downloads \
-    set -eu; \
-    URL="https://archive.apache.org/dist/hbase/${HBASE_VERSION}/hbase-${HBASE_VERSION}-bin.tar.gz"; \
-    echo ">>> Telechargement HBase ${HBASE_VERSION}"; \
-    curl -fL --retry 5 --retry-delay 5 --retry-all-errors -C - -o /downloads/hbase.tar.gz "$URL"; \
-    EXP=$(curl -fsL --retry 3 "$URL.sha512" | grep -oE '[0-9a-fA-F]{128}' | head -n1 || true); \
-    if [ -n "$EXP" ]; then \
-      [ "$EXP" = "$(sha512sum /downloads/hbase.tar.gz | cut -d' ' -f1)" ] \
-        || { echo "ERREUR: integrite HBase invalide"; exit 1; }; \
-      echo ">>> SHA-512 verifie"; \
-    fi; \
-    mkdir -p "$HBASE_HOME"; \
-    tar -xzf /downloads/hbase.tar.gz -C "$HBASE_HOME" --strip-components=1
+# --- Hadoop (couche separee : un echec HBase ne relance pas Hadoop) ----------
+RUN --mount=type=cache,id=gitpulse-dl,target=/dl \
+    fetch-and-extract.sh \
+      "hadoop/common/hadoop-${HADOOP_VERSION}/hadoop-${HADOOP_VERSION}.tar.gz" \
+      "hadoop-${HADOOP_VERSION}.tar.gz" "$HADOOP_HOME" \
+ && rm -rf "$HADOOP_HOME/share/doc" \
+           "$HADOOP_HOME"/share/hadoop/tools/lib/bundle-*.jar \
+           "$HADOOP_HOME"/share/hadoop/tools/lib/aws-java-sdk-bundle-*.jar
 
-# --- Configs du projet : COPY fusionne, il n'efface pas les fichiers par défaut ---
+# --- HBase : DOIT etre la variante "-hadoop3-bin" --------------------------
+RUN --mount=type=cache,id=gitpulse-dl,target=/dl \
+    fetch-and-extract.sh \
+      "hbase/${HBASE_VERSION}/hbase-${HBASE_VERSION}-hadoop3-bin.tar.gz" \
+      "hbase-${HBASE_VERSION}-hadoop3-bin.tar.gz" "$HBASE_HOME" \
+ && rm -rf "$HBASE_HOME/docs"
+
+# Garde-fou : le build ECHOUE si HBase embarque du Hadoop 2.x
+# (cause de "object is not an instance of declaring class" dans RecoverLeaseFSUtils)
+RUN ls "$HBASE_HOME"/lib/hadoop-common-3.*.jar >/dev/null \
+ && ! ls "$HBASE_HOME"/lib/hadoop-common-2.*.jar 2>/dev/null \
+ && echo "OK : HBase embarque Hadoop 3.x"
+
 COPY config/ /opt/hadoop/etc/hadoop/
 COPY hbase-conf/ /opt/hbase/conf/
-RUN sed -i 's/\r$//' /opt/hbase/conf/hbase-env.sh
+RUN sed -i 's/\r$//' /opt/hbase/conf/hbase-env.sh /opt/hadoop/etc/hadoop/*.xml /opt/hbase/conf/*.xml
 
 WORKDIR /workspace

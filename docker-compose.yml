@@ -1,7 +1,7 @@
 # ============================================================================
 # GitPulse — Cluster Hadoop 3.4.3 / HBase 2.6.7
 #
-#   Mode DEV   (machines 8 Go) : docker compose up -d
+#   Mode DEV   (machines 8 Go) : docker compose build && docker compose up -d
 #              -> 9 conteneurs, 1 DataNode / 1 NodeManager / 1 RegionServer
 #
 #   Mode DEMO  (machine >= 12 Go) : docker compose --profile demo up -d
@@ -12,11 +12,13 @@
 # ============================================================================
 name: gitpulse
 
+# IMPORTANT : "build:" n'est declare QUE sur le service namenode.
+# Avant, les 9 services avaient chacun un build -> 9 builds paralleles de la
+# meme image (9 telechargements simultanes = saturation du reseau, echec apt).
+# Les autres services reutilisent simplement l'image deja construite.
 x-base: &base
   image: gitpulse/hadoop-hbase:3.4.3-2.6.7
-  build:
-    context: .
-    dockerfile: Dockerfile
+  pull_policy: never          # ne jamais chercher cette image sur Docker Hub
   user: root
   restart: unless-stopped
 
@@ -32,6 +34,9 @@ services:
   # ==========================================================================
   namenode:
     <<: *base
+    build:                    # seul service qui construit l'image partagee
+      context: .
+      dockerfile: Dockerfile
     container_name: namenode
     hostname: namenode
     environment:

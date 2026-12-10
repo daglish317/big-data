@@ -3,4 +3,7 @@ data/
 target/
 logs/
 *.log
-*.tar.gz
+*.md
+# archives a la racine : inutiles dans le contexte (vendor/ reste autorise)
+/*.tar.gz
+/*.zip

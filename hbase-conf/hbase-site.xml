@@ -10,16 +10,20 @@
   <property><name>hbase.zookeeper.property.clientPort</name><value>2181</value></property>
   <property><name>hbase.zookeeper.property.tickTime</name><value>2000</value></property>
 
-  <!-- Tolerance aux pannes (demo) : session ZK de 30 s.
-       Un RegionServer mort est detecte en 30 s et ses regions reaffectees.
-       Defaut : 90 s. -->
-  <property><name>zookeeper.session.timeout</name><value>30000</value></property>
+  <!-- CRITIQUE en conteneurs : le DNS inverse de Docker renvoie un FQDN
+       (nom conteneur + nom reseau) different du hostname court envoye par le
+       RegionServer. Sans ce reglage le RS s'abandonne en boucle et hbase:meta
+       n'est jamais assignee -> "Master is initializing" indefiniment.
+       Les deux noms sont poses : l'ancien et le nouveau (HBASE-24667). -->
+  <property><name>hbase.unsafe.regionserver.hostname.disable.master.reversedns</name><value>true</value></property>
+  <property><name>hbase.regionserver.hostname.disable.master.reversedns</name><value>true</value></property>
 
-  <!-- Client : echouer vite plutot que 15 tentatives exponentielles -->
+  <!-- Tolerance aux pannes (demo) : session ZK 30 s au lieu de 90 s -->
+  <property><name>zookeeper.session.timeout</name><value>30000</value></property>
   <property><name>hbase.client.retries.number</name><value>10</value></property>
   <property><name>hbase.client.pause</name><value>100</value></property>
 
-  <!-- Calibrage RegionServer 512 Mo : flush a 64 Mo, 10 handlers -->
+  <!-- Calibrage RegionServer 512 Mo -->
   <property><name>hbase.hregion.memstore.flush.size</name><value>67108864</value></property>
   <property><name>hbase.regionserver.handler.count</name><value>10</value></property>
 
@@ -27,6 +31,6 @@
   <property><name>hbase.master.info.port</name><value>16010</value></property>
   <property><name>hbase.regionserver.info.port</name><value>16030</value></property>
 
-  <!-- Durabilite du WAL : on exige hflush/hsync, HDFS sait les faire -->
+  <!-- Durabilite du WAL : HDFS sait faire hflush/hsync -->
   <property><name>hbase.unsafe.stream.capability.enforce</name><value>true</value></property>
 </configuration>

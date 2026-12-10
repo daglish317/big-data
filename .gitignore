@@ -1,12 +1,19 @@
+# Archives et donnees : JAMAIS dans Git (depot leger)
+vendor/*.tar.gz
 *.tar.gz
 *.zip
-data/
 *.json.gz
+data/*
+!data/.gitkeep
+vendor/*
+!vendor/.gitkeep
+# Build
 target/
 *.class
 *.jar
 *.log
 logs/
+# IDE
 .idea/
 .vscode/
 *.iml
