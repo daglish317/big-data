@@ -1,0 +1,14 @@
+{"id":"45000000001","type":"WatchEvent","actor":{"id":1,"login":"alice","display_login":"alice","gravatar_id":"","url":"https://api.github.com/users/alice","avatar_url":"https://avatars.githubusercontent.com/u/1?"},"repo":{"id":111,"name":"torvalds/linux","url":"https://api.github.com/repos/torvalds/linux"},"payload":{"action":"started"},"public":true,"created_at":"2025-03-12T10:00:01Z"}
+{"id":"45000000002","type":"PullRequestEvent","actor":{"id":2,"login":"bob","display_login":"bob","gravatar_id":"","url":"u","avatar_url":"a"},"repo":{"id":222,"name":"apache/hadoop","url":"u"},"payload":{"action":"opened","number":7,"pull_request":{"id":999,"created_at":"2025-03-08T09:00:00Z","updated_at":"2025-03-12T10:00:02Z","user":{"login":"autre","id":55},"base":{"repo":{"id":333,"name":"fork-name"}}}},"public":true,"created_at":"2025-03-12T10:00:02Z"}
+{"id":"45000000003","type":"PushEvent","actor":{"id":3,"login":"dependabot[bot]","display_login":"dependabot","gravatar_id":"","url":"u","avatar_url":"a"},"repo":{"id":444,"name":"foo/bar","url":"u"},"payload":{"push_id":1,"commits":[{"sha":"x","author":{"name":"zz","email":"e"},"created_at":"2000-01-01T00:00:00Z","message":"a \"created_at\":\"1999-01-01T00:00:00Z\" piège"}]},"public":true,"created_at":"2025-03-12T10:00:03Z","org":{"id":9,"login":"foo-org"}}
+{"created_at":"2025-03-12T10:00:04Z","public":true,"payload":{"action":"started","created_at":"1999-12-31T23:59:59Z"},"repo":{"name":"a/b","id":555},"actor":{"login":"eve","id":4},"type":"WatchEvent","id":"45000000004"}
+{"id":45000000005,"type":"ForkEvent","actor":{"id":5,"login":"zoe"},"repo":{"id":666,"name":"x/y"},"payload":{"forkee":{"id":1,"name":"y","created_at":"2025-03-12T10:00:05Z","owner":{"login":"zoe"}}},"public":true,"created_at":"2025-03-12T10:00:05.123Z"}
+{"id":"45000000006","type":"WatchEvent","actor":{"id":6,"login":"é-ü_user"},"repo":{"id":777,"name":"org/dépôt-ünï"},"payload":{"action":"started"},"public":true,"created_at":"2025-03-12T10:59:59Z"}
+{"id":"45000000007","type":"WatchEvent","actor":{"id":7},"repo":{"id":888,"name":"no/login"},"payload":{},"public":true,"created_at":"2025-03-12T10:00:07Z"}
+{"id":"45000000008","type":"WatchEvent","actor":{"id":8,"login":"trunc"},"repo":{"id":999,"name":"cut/off"},"payload":{"action":"star
+not json at all
+[1,2,3]
+
+{"id":"45000000009","type":"WatchEvent","actor":{"id":9,"login":"badrepo"},"repo":{"id":"abc","name":"a/b"},"payload":{},"public":true,"created_at":"2025-03-12T10:00:09Z"}
+{"id":"45000000010","type":"WatchEvent","actor":{"id":10,"login":"baddate"},"repo":{"id":1,"name":"a/b"},"payload":{},"public":true,"created_at":"hier"}
+{"id":"45000000011","type":"WatchEvent","actor":{"id":11,"login":"x"},"repo":{"id":2,"name":"a/c"},"payload":{},"public":true,"created_at":"2025-03-12T10:00:11Z"} garbage
