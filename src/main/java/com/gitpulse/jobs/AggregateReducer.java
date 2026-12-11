@@ -2,8 +2,14 @@ package com.gitpulse.jobs;
 
 import com.gitpulse.Contract;
 import com.gitpulse.Schema;
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.hbase.HBaseConfiguration;
+import org.apache.hadoop.hbase.TableName;
 import org.apache.hadoop.hbase.client.BufferedMutator;
 import org.apache.hadoop.hbase.client.Connection;
+import org.apache.hadoop.hbase.client.ConnectionFactory;
+import org.apache.hadoop.hbase.client.Put;
+import org.apache.hadoop.hbase.util.Bytes;
 import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Reducer;
@@ -11,18 +17,15 @@ import org.apache.hadoop.mapreduce.Reducer;
 import java.io.IOException;
 
 /**
- * Emplacement de M4.
- *
- * CONTRAT :
- *  somme les vecteurs recus (robuste si l'entree est un jour decoupee)
- *  ecrit repo_hourly par Put de TOTAUX, jamais Increment (reexecution = doublon)
- *  une ligne par couple (nom, id), meme si 100 % robots
- *  sortie MapReduce = staging, une ligne par depot AYANT des etoiles :
- *      Contract.stagingLine(stars, nomAffichage, repoId, activiteTotale)
- *
- * RECETTE h10 : count 'repo_hourly' = 64648 ; karpathy/nanochat avec m:s ~ 81
+ * M4 : somme les vecteurs, ecrit repo_hourly par Put de TOTAUX (idempotent),
+ * emet le staging (depots ayant des etoiles) pour le job Top 10.
+ * Valeurs HBase ecrites en texte decimal (lisibles dans le shell).
  */
 public class AggregateReducer extends Reducer<Text, Text, NullWritable, Text> {
+
+    private static final int IDX_STARS     = Contract.indexOf(Schema.Q_STARS);
+    private static final int IDX_STARS_RAW = Contract.indexOf(Schema.Q_STARS_RAW);
+    private static final int IDX_BOT       = Contract.indexOf(Schema.Q_BOT);
 
     private Connection connection;
     private BufferedMutator mutator;
@@ -30,8 +33,9 @@ public class AggregateReducer extends Reducer<Text, Text, NullWritable, Text> {
 
     @Override
     protected void setup(Context ctx) throws IOException {
-        // TODO M4 : ouvrir Connection (HBaseConfiguration.create(ctx.getConfiguration()))
-        //           et BufferedMutator sur Schema.TABLE_REPO_HOURLY
+        Configuration conf = HBaseConfiguration.create(ctx.getConfiguration());
+        connection = ConnectionFactory.createConnection(conf);
+        mutator = connection.getBufferedMutator(TableName.valueOf(Schema.TABLE_REPO_HOURLY));
     }
 
     @Override
@@ -46,18 +50,39 @@ public class AggregateReducer extends Reducer<Text, Text, NullWritable, Text> {
             if (nom == null) nom = Contract.displayOf(s);
         }
 
-        // TODO M4 :
-        // 1. Put sur rowKey.toString() ; pour chaque case NON NULLE du vecteur,
-        //    ajouter la colonne Contract.QUALIFIERS[i] dans Schema.CF_REPO
-        // 2. mutator.mutate(put)
-        // 3. si total[Contract.indexOf(Schema.Q_STARS)] > 0 :
-        //    decouper rowKey sur '#' -> [nom, id, heure] ;
-        //    activite = somme des cases de types (hors Q_BOT et Q_STARS_RAW) ;
-        //    emettre Contract.stagingLine(stars, nom, id, activite)
+        // 1. Put de totaux : une cellule par compteur non nul
+        String key = rowKey.toString();
+        Put put = new Put(Bytes.toBytes(key));
+        for (int i = 0; i < Contract.N; i++) {
+            if (total[i] != 0) {
+                put.addColumn(Schema.CF_REPO, Contract.QUALIFIERS[i],
+                              Bytes.toBytes(Long.toString(total[i])));
+            }
+        }
+        if (put.isEmpty()) {   // garde-fou : un Put vide leve une exception
+            put.addColumn(Schema.CF_REPO, Schema.Q_BOT, Bytes.toBytes("0"));
+        }
+        mutator.mutate(put);
+
+        // 2. staging : depots ayant des etoiles
+        long stars = total[IDX_STARS];
+        if (stars > 0) {
+            int last = key.lastIndexOf('#');
+            int prev = key.lastIndexOf('#', last - 1);
+            String repoId = key.substring(prev + 1, last);
+
+            long activity = 0;
+            for (int i = 0; i < Contract.N; i++) {
+                if (i != IDX_BOT && i != IDX_STARS_RAW) activity += total[i];
+            }
+            outLine.set(Contract.stagingLine(stars, nom, Long.parseLong(repoId), activity));
+            ctx.write(NullWritable.get(), outLine);
+        }
     }
 
     @Override
     protected void cleanup(Context ctx) throws IOException {
-        // TODO M4 : mutator.flush() puis fermer mutator et connection
+        if (mutator != null) { mutator.flush(); mutator.close(); }
+        if (connection != null) connection.close();
     }
 }

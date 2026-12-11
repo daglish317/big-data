@@ -1,19 +1,10 @@
 package com.gitpulse.util;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.gitpulse.Schema;
 
-/**
- * Un evenement GH Archive, apres extraction des champs utiles.
- *
- * CONTRAT — ce que l'implementation DOIT garantir (issu de l'etude 5V) :
- *  - createdAt est celui du NIVEAU RACINE, jamais celui imbrique dans payload
- *    (mesure : payload precede created_at dans le JSON ; 283727 evenements verifies)
- *  - repoName est la casse d'origine ; repoNameLower() sert a la cle de ligne
- *  - une ligne invalide renvoie null : le job ne doit JAMAIS planter pour une ligne
- *  - les 6 champs sont obligatoires (mesure : 0 champ manquant sur 283727 lignes)
- *
- * Emplacement de M2. Les autres membres codent contre cette API sans la modifier.
- */
 public final class GhEvent {
 
     public final String id;
@@ -22,6 +13,8 @@ public final class GhEvent {
     public final long   repoId;
     public final String repoName;
     public final String createdAt;
+
+    private static final JsonFactory FACTORY = new JsonFactory();
 
     public GhEvent(String id, String type, String actorLogin,
                    long repoId, String repoName, String createdAt) {
@@ -34,41 +27,68 @@ public final class GhEvent {
     }
 
     /**
-     * Parse une ligne JSON. Renvoie null si la ligne est invalide ou incomplete.
-     * M2 : utiliser Jackson (deja present dans l'image), pas de regex.
+     * Parse une ligne JSON avec un parseur en flux. On ne lit que les champs du
+     * NIVEAU RACINE (profondeur 1) et on saute tout le sous-arbre "payload" :
+     * le created_at imbrique dans payload n'est donc jamais vu, quel que soit
+     * l'ordre des champs. Une ligne invalide renvoie null, jamais d'exception.
      */
     public static GhEvent parse(String line) {
-        // TODO M2 : ObjectMapper.readTree(line), lire les 6 champs au niveau racine,
-        //           retourner null en cas d'exception ou de champ absent.
-        throw new UnsupportedOperationException("a implementer par M2");
+        if (line == null || line.isEmpty()) return null;
+        String id = null, type = null, login = null, repoName = null, createdAt = null;
+        long repoId = -1;
+
+        try (JsonParser p = FACTORY.createParser(line)) {
+            if (p.nextToken() != JsonToken.START_OBJECT) return null;
+
+            while (p.nextToken() == JsonToken.FIELD_NAME) {
+                String field = p.currentName();
+                JsonToken t = p.nextToken();            // positionne sur la valeur
+                switch (field) {
+                    case "id":         id = p.getValueAsString();        break;
+                    case "type":       type = p.getValueAsString();      break;
+                    case "created_at": createdAt = p.getValueAsString(); break;
+                    case "actor":
+                        if (t == JsonToken.START_OBJECT) {
+                            while (p.nextToken() == JsonToken.FIELD_NAME) {
+                                String f = p.currentName();
+                                p.nextToken();
+                                if ("login".equals(f)) login = p.getValueAsString();
+                                else p.skipChildren();
+                            }
+                        } else p.skipChildren();
+                        break;
+                    case "repo":
+                        if (t == JsonToken.START_OBJECT) {
+                            while (p.nextToken() == JsonToken.FIELD_NAME) {
+                                String f = p.currentName();
+                                p.nextToken();
+                                if ("id".equals(f))        repoId = p.getValueAsLong(-1);
+                                else if ("name".equals(f)) repoName = p.getValueAsString();
+                                else p.skipChildren();
+                            }
+                        } else p.skipChildren();
+                        break;
+                    default:
+                        p.skipChildren();               // payload, public, org...
+                }
+            }
+        } catch (Exception e) {
+            return null;                                // ligne tronquee / invalide
+        }
+
+        // 6 champs obligatoires + format de date exploitable par Schema.hourOfCreatedAt
+        if (id == null || type == null || login == null || repoName == null
+                || createdAt == null || repoId < 0
+                || createdAt.length() < 13 || createdAt.charAt(4) != '-') {
+            return null;
+        }
+        return new GhEvent(id, type, login, repoId, repoName, createdAt);
     }
 
-    /** Acteur automatisse declare : suffixe [bot]. */
-    public boolean isBot() {
-        return actorLogin != null && actorLogin.endsWith("[bot]");
-    }
-
-    public String repoNameLower() {
-        return Schema.normalize(repoName);
-    }
-
-    /** Heure de l'evenement, format yyyyMMddHH, derivee de createdAt racine. */
-    public String hour() {
-        return Schema.hourOfCreatedAt(createdAt);
-    }
-
-    /** Cle de ligne repo_hourly. */
-    public String rowKey() {
-        return Schema.repoKey(repoNameLower(), repoId, hour());
-    }
-
-    /** Qualificateur de comptage, ou null si type inconnu. */
-    public byte[] qualifier() {
-        return Schema.qualifierForType(type);
-    }
-
-    /** Vrai si cet evenement est une etoile. */
-    public boolean isStar() {
-        return "WatchEvent".equals(type);
-    }
+    public boolean isBot()          { return actorLogin != null && actorLogin.endsWith("[bot]"); }
+    public String repoNameLower()   { return Schema.normalize(repoName); }
+    public String hour()            { return Schema.hourOfCreatedAt(createdAt); }
+    public String rowKey()          { return Schema.repoKey(repoNameLower(), repoId, hour()); }
+    public byte[] qualifier()       { return Schema.qualifierForType(type); }
+    public boolean isStar()         { return "WatchEvent".equals(type); }
 }

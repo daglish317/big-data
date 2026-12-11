@@ -1,6 +1,7 @@
 package com.gitpulse.jobs;
 
 import com.gitpulse.Contract;
+import com.gitpulse.Schema;
 import com.gitpulse.util.GhEvent;
 import org.apache.hadoop.io.LongWritable;
 import org.apache.hadoop.io.Text;
@@ -14,20 +15,14 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Emplacement de M3.
- *
- * CONTRAT :
- *  entree : une ligne JSON (.gz non decoupable => 1 mapper = 1 heure complete)
- *  sortie : cle = rowKey (nom#id#heure), valeur = Contract.value(vecteur, nomAffichage)
- *  agregation EN MEMOIRE (in-mapper combining) : -54 % de shuffle
- *  deduplication des etoiles par (acteur, depot, heure), exacte car heure complete
- *  robots ecartes des compteurs de types, mais comptes dans Q_BOT
- *  Q_STARS_RAW = etoiles AVANT deduplication (preuve : sr - s = 17 en h10)
- *
- * RECETTE h10 : EVENTS_READ=140560 BOT_EVENTS=33827 STARS_RAW=3712
- *               STARS_DEDUP=3695 BAD_LINES=0 ROWS_EMITTED=64648 HOUR_MISMATCH=0
+ * M3 : filtrage (robots), deduplication des etoiles, agregation en memoire.
+ * .gz non decoupable => 1 mapper = 1 heure complete => deduplication exacte.
  */
 public class AggregateMapper extends Mapper<LongWritable, Text, Text, Text> {
+
+    private static final int IDX_STARS     = Contract.indexOf(Schema.Q_STARS);
+    private static final int IDX_STARS_RAW = Contract.indexOf(Schema.Q_STARS_RAW);
+    private static final int IDX_BOT       = Contract.indexOf(Schema.Q_BOT);
 
     private final Map<String, long[]> agg = new HashMap<>();
     private final Map<String, String> display = new HashMap<>();
@@ -39,7 +34,6 @@ public class AggregateMapper extends Mapper<LongWritable, Text, Text, Text> {
 
     @Override
     protected void setup(Context ctx) {
-        // Garde-fou : l'heure du fichier doit coincider avec created_at (mesure : 100 %).
         String path = ((FileSplit) ctx.getInputSplit()).getPath().getName();
         fileHour = Contract.hourFromFileName(path);
     }
@@ -59,20 +53,41 @@ public class AggregateMapper extends Mapper<LongWritable, Text, Text, Text> {
             ctx.getCounter(Contract.COUNTER_GROUP, Contract.C_HOUR_MISMATCH).increment(1);
         }
 
-        // TODO M3 :
-        // 1. rowKey = e.rowKey() ; vecteur = agg.computeIfAbsent(rowKey, k -> new long[Contract.N])
-        //    display.putIfAbsent(rowKey, e.repoName)
-        // 2. si e.isBot() : incrementer BOT_EVENTS et la case Q_BOT, puis return
-        // 3. sinon : idx = Contract.indexOf(e.qualifier()) ; si idx >= 0, incrementer la case
-        // 4. si e.isStar() : incrementer STARS_RAW et la case Q_STARS_RAW ;
-        //    si starSeen.add(e.actorLogin + "|" + rowKey) est vrai, incrementer
-        //    STARS_DEDUP et la case Q_STARS
+        // 1. une ligne par couple (nom, id), meme si le depot n'a que des robots
+        String rowKey = e.rowKey();
+        long[] v = agg.computeIfAbsent(rowKey, k -> new long[Contract.N]);
+        display.putIfAbsent(rowKey, e.repoName);
+
+        // 2. robots : comptes a part, exclus de tous les compteurs de types
+        if (e.isBot()) {
+            ctx.getCounter(Contract.COUNTER_GROUP, Contract.C_BOT_EVENTS).increment(1);
+            v[IDX_BOT]++;
+            return;
+        }
+
+        // 3. etoiles : branche dediee (sinon double comptage de la case "s")
+        if (e.isStar()) {
+            ctx.getCounter(Contract.COUNTER_GROUP, Contract.C_STARS_RAW).increment(1);
+            v[IDX_STARS_RAW]++;
+            if (starSeen.add(e.actorLogin + "|" + rowKey)) {
+                ctx.getCounter(Contract.COUNTER_GROUP, Contract.C_STARS_DEDUP).increment(1);
+                v[IDX_STARS]++;
+            }
+            return;
+        }
+
+        // 4. autres types connus ; type inconnu : ligne conservee, aucun compteur
+        int idx = Contract.indexOf(e.qualifier());
+        if (idx >= 0) v[idx]++;
     }
 
     @Override
     protected void cleanup(Context ctx) throws IOException, InterruptedException {
-        // TODO M3 : pour chaque (rowKey, vecteur) de agg :
-        //   outKey.set(rowKey) ; outVal.set(Contract.value(vecteur, display.get(rowKey)))
-        //   ctx.write(outKey, outVal) ; incrementer ROWS_EMITTED
+        for (Map.Entry<String, long[]> en : agg.entrySet()) {
+            outKey.set(en.getKey());
+            outVal.set(Contract.value(en.getValue(), display.get(en.getKey())));
+            ctx.write(outKey, outVal);
+            ctx.getCounter(Contract.COUNTER_GROUP, Contract.C_ROWS_EMITTED).increment(1);
+        }
     }
 }

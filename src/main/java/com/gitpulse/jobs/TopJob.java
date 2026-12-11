@@ -6,7 +6,10 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.Configured;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hbase.HBaseConfiguration;
+import org.apache.hadoop.hbase.TableName;
 import org.apache.hadoop.hbase.client.*;
+import org.apache.hadoop.hbase.filter.FirstKeyOnlyFilter;
+import org.apache.hadoop.hbase.mapreduce.TableMapReduceUtil;
 import org.apache.hadoop.hbase.util.Bytes;
 import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.Text;
@@ -19,28 +22,16 @@ import org.apache.hadoop.util.Tool;
 import org.apache.hadoop.util.ToolRunner;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * Emplacement de M5.
- *
- * CLI FIGEE :
- *   hadoop jar gitpulse.jar com.gitpulse.jobs.TopJob <dossierStaging> <yyyyMMddHH>
- * ex : ... /gitpulse/staging/2025101510 2025101510
- *
- * Entree  : staging de M4, lignes "stars \t nom \t repoId \t activite" (~3092 en h10)
- * Sortie  : top_hourly, cles <heure>#01 .. <heure>#10
- *
- * TRI PAR LE SHUFFLE : la cle du mapper est
- *     String.format("%010d", 1000000000L - stars) + "#" + nom
- * Le tri ascendant de MapReduce donne donc stars DESCENDANT, puis nom alphabétique
- * pour departager les egalites de facon deterministe. Le reducer prend les 10
- * premieres cles recues : rien a bufferiser.
- *
- * RECETTE h10 : cle 2025101510#01 = karpathy/nanochat
+ * CLI : hadoop jar gitpulse.jar com.gitpulse.jobs.TopJob <dossierStaging> <yyyyMMddHH>
+ * Tri par le shuffle : cle = (1e9 - etoiles) sur 10 chiffres # nom # id
+ * => etoiles decroissantes, puis nom, puis id (departage deterministe).
  */
 public class TopJob extends Configured implements Tool {
 
-    /** Mapper : ligne de staging -> cle de tri inversee. */
     public static class RankMapper extends Mapper<Object, Text, Text, Text> {
         private final Text k = new Text();
 
@@ -49,38 +40,67 @@ public class TopJob extends Configured implements Tool {
                 throws IOException, InterruptedException {
             String[] f = Contract.parseStaging(line.toString());
             if (f.length != 4) return;
-            // TODO M5 : stars = Long.parseLong(f[0]) ; nom = f[1]
-            //           k.set(String.format("%010d", 1000000000L - stars) + "#" + nom)
-            //           ctx.write(k, line)
+            long stars;
+            try {
+                stars = Long.parseLong(f[0]);
+            } catch (NumberFormatException ex) {
+                return;
+            }
+            k.set(String.format("%010d", 1000000000L - stars) + "#" + f[1] + "#" + f[2]);
+            ctx.write(k, line);
         }
     }
 
-    /** Reducer unique : ecrit les 10 premieres lignes dans top_hourly. */
     public static class RankReducer extends Reducer<Text, Text, NullWritable, NullWritable> {
         private Connection connection;
         private BufferedMutator mutator;
+        private String hour;
         private int rang = 0;
 
         @Override
         protected void setup(Context ctx) throws IOException {
-            // TODO M5 : ouvrir Connection + BufferedMutator sur Schema.TABLE_TOP_HOURLY
+            Configuration conf = HBaseConfiguration.create(ctx.getConfiguration());
+            hour = conf.get("gitpulse.hour");
+            connection = ConnectionFactory.createConnection(conf);
+            mutator = connection.getBufferedMutator(TableName.valueOf(Schema.TABLE_TOP_HOURLY));
         }
 
         @Override
         protected void reduce(Text triKey, Iterable<Text> lines, Context ctx)
                 throws IOException {
-            if (rang >= 10) return;
-            // TODO M5 : pour chaque ligne (une seule en pratique) :
-            //   si rang >= 10, sortir
-            //   parser via Contract.parseStaging
-            //   rang++ ; cle = Schema.topKey(heure, rang)  (heure venant de la conf)
-            //   Put famille Schema.CF_TOP : Q_NAME=nom, Q_ID=id, Q_TOP_S=stars, Q_TOP_A=activite
-            //   mutator.mutate(put)
+            for (Text l : lines) {
+                if (rang >= 10) return;
+                String[] f = Contract.parseStaging(l.toString());
+                if (f.length != 4) continue;
+                rang++;
+                Put put = new Put(Bytes.toBytes(Schema.topKey(hour, rang)));
+                put.addColumn(Schema.CF_TOP, Schema.Q_NAME,  Bytes.toBytes(f[1]));
+                put.addColumn(Schema.CF_TOP, Schema.Q_ID,    Bytes.toBytes(f[2]));
+                put.addColumn(Schema.CF_TOP, Schema.Q_TOP_S, Bytes.toBytes(f[0]));
+                put.addColumn(Schema.CF_TOP, Schema.Q_TOP_A, Bytes.toBytes(f[3]));
+                mutator.mutate(put);
+            }
         }
 
         @Override
         protected void cleanup(Context ctx) throws IOException {
-            // TODO M5 : flush + fermer
+            if (mutator != null) { mutator.flush(); mutator.close(); }
+            if (connection != null) connection.close();
+        }
+    }
+
+    /** Efface les rangs residuels d'un run precedent (heure a moins de 10 depots). */
+    private static void clearHour(Configuration conf, String hour) throws IOException {
+        try (Connection c = ConnectionFactory.createConnection(conf);
+             Table t = c.getTable(TableName.valueOf(Schema.TABLE_TOP_HOURLY))) {
+            Scan scan = new Scan();
+            scan.setRowPrefixFilter(Bytes.toBytes(Schema.topPrefix(hour)));
+            scan.setFilter(new FirstKeyOnlyFilter());
+            List<Delete> dels = new ArrayList<>();
+            try (ResultScanner rs = t.getScanner(scan)) {
+                for (Result r : rs) dels.add(new Delete(r.getRow()));
+            }
+            if (!dels.isEmpty()) t.delete(dels);
         }
     }
 
@@ -95,19 +115,22 @@ public class TopJob extends Configured implements Tool {
         conf.setInt("hbase.client.retries.number", 30);
         conf.setInt("hbase.client.pause", 500);
 
-        // TODO M5 : AVANT de lancer le job, supprimer les lignes existantes de
-        //           l'heure dans top_hourly (scan prefixe Schema.topPrefix(hour)
-        //           + Delete). Sinon des rangs residuels d'un run precedent
-        //           survivraient si l'heure compte moins de 10 depots.
+        clearHour(conf, args[1]);
 
         Job job = Job.getInstance(conf, "gitpulse-top-" + args[1]);
         job.setJarByClass(TopJob.class);
         FileInputFormat.addInputPath(job, new Path(args[0]));
 
-        // TODO M5 : setMapperClass(RankMapper) / setReducerClass(RankReducer)
-        //           setMapOutputKeyClass(Text) / setMapOutputValueClass(Text)
-        //           setOutputFormatClass(NullOutputFormat) / setNumReduceTasks(1)
-        //           TableMapReduceUtil.addDependencyJars(job)
+        job.setMapperClass(RankMapper.class);
+        job.setReducerClass(RankReducer.class);
+        job.setMapOutputKeyClass(Text.class);
+        job.setMapOutputValueClass(Text.class);
+        job.setOutputKeyClass(NullWritable.class);
+        job.setOutputValueClass(NullWritable.class);
+        job.setOutputFormatClass(NullOutputFormat.class);
+        job.setNumReduceTasks(1);
+
+        TableMapReduceUtil.addDependencyJars(job);
 
         return job.waitForCompletion(true) ? 0 : 1;
     }
